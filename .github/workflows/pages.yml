@@ -1,0 +1,164 @@
+name: Publish website
+
+on:
+  workflow_dispatch:
+  schedule:
+    - cron: '17,47 * * * *'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: buddy-pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Build site
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          repository: buddy-kit/buddy
+          ref: main
+          path: Buddy
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Test catalog
+        working-directory: Buddy
+        run: python -m unittest discover -s scripts -p test_plugin_release.py
+      - uses: actions/configure-pages@v5
+        id: pages
+      - name: Generate catalog
+        working-directory: Buddy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          OWNER: ${{ github.repository_owner }}
+          BASE_URL: ${{ steps.pages.outputs.base_url }}
+          REPOSITORY: buddy-kit/buddy
+        run: |
+          mkdir -p public
+          cp -r site/. public/
+          python scripts/catalog.py --owner "$OWNER" --output public/index.json
+          python - <<'PY'
+          import json, os, pathlib
+          pathlib.Path('public/site-config.json').write_text(json.dumps({
+              'repository': os.environ['REPOSITORY'],
+              'catalog': os.environ['BASE_URL'].rstrip('/') + '/index.json',
+          }), encoding='utf-8')
+          PY
+      # These immutable demo source pins can be updated via repository Variables,
+      # independently of the catalog. Missing/unavailable game repos or a failed
+      # demo build must not prevent the landing and catalog from being deployed.
+      - name: Checkout Dota
+        id: demo-dota
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: ${{ github.repository_owner }}/mod-dota
+          ref: ${{ vars.BUDDY_DEMO_DOTA_REF || 'v0.1.2-rc2' }}
+          path: mod-dota
+          persist-credentials: false
+      - name: Checkout Ravenswatch
+        id: demo-ravenswatch
+        uses: actions/checkout@v4
+        continue-on-error: true
+        with:
+          repository: ${{ github.repository_owner }}/mod-ravenswatch
+          ref: ${{ vars.BUDDY_DEMO_RAVENSWATCH_REF || 'v0.4.1' }}
+          path: mod-ravenswatch
+          persist-credentials: false
+      - name: Demo key
+        id: demo-key
+        if: steps.demo-dota.outcome == 'success' && steps.demo-ravenswatch.outcome == 'success'
+        continue-on-error: true
+        run: |
+          printf 'key=%s-%s-%s\n' "$(git -C Buddy rev-parse HEAD:site-demo HEAD:rust HEAD:Cargo.toml HEAD:Cargo.lock | sha256sum | cut -d' ' -f1)" "$(git -C mod-dota rev-parse HEAD)" "$(git -C mod-ravenswatch rev-parse HEAD)" >> "$GITHUB_OUTPUT"
+          test -f Buddy/site-demo/Cargo.lock
+      - name: Restore demo
+        id: demo-cache
+        if: steps.demo-key.outcome == 'success'
+        uses: actions/cache/restore@v4
+        continue-on-error: true
+        with:
+          path: Buddy/.demo-cache
+          key: buddy-pages-demo-v3-${{ steps.demo-key.outputs.key }}
+      - name: Check demo
+        id: demo-validation
+        if: steps.demo-key.outcome == 'success'
+        working-directory: Buddy
+        run: |
+          if [[ -s .demo-cache/index.html && -s .demo-cache/demo.js && -s .demo-cache/demo_bg.wasm && -s .demo-cache/ready.json ]]; then
+            echo 'valid=true' >> "$GITHUB_OUTPUT"
+          else
+            echo 'valid=false' >> "$GITHUB_OUTPUT"
+          fi
+      - name: Setup Rust
+        id: demo-rust
+        if: steps.demo-key.outcome == 'success' && steps.demo-validation.outputs.valid != 'true'
+        uses: dtolnay/rust-toolchain@stable
+        continue-on-error: true
+        with:
+          targets: wasm32-unknown-unknown
+      - name: Rust cache
+        if: steps.demo-rust.outcome == 'success' && steps.demo-validation.outputs.valid != 'true'
+        uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2
+        with:
+          workspaces: Buddy/site-demo -> target
+          shared-key: pages-wasm
+      - name: Setup wasm-bindgen
+        id: demo-bindgen
+        if: steps.demo-rust.outcome == 'success' && steps.demo-validation.outputs.valid != 'true'
+        continue-on-error: true
+        working-directory: Buddy
+        run: |
+          version=$(python -c 'import tomllib; print(next(p["version"] for p in tomllib.load(open("site-demo/Cargo.lock","rb"))["package"] if p["name"]=="wasm-bindgen"))')
+          if [[ "$(wasm-bindgen --version 2>/dev/null || true)" != "wasm-bindgen $version" ]]; then
+            cargo install wasm-bindgen-cli --version "$version" --locked
+          fi
+      - name: Build demo
+        id: demo-build
+        if: steps.demo-bindgen.outcome == 'success' && steps.demo-validation.outputs.valid != 'true'
+        continue-on-error: true
+        working-directory: Buddy
+        run: python site-demo/build.py --out "$PWD/.demo-cache"
+      - name: Package demo
+        working-directory: Buddy
+        env:
+          CACHE_HIT: ${{ steps.demo-validation.outputs.valid }}
+          BUILD_STATUS: ${{ steps.demo-build.outcome }}
+        run: |
+          if [[ "$CACHE_HIT" == true || "$BUILD_STATUS" == success ]] && [[ -s .demo-cache/index.html && -s .demo-cache/demo.js && -s .demo-cache/demo_bg.wasm ]]; then
+            mkdir -p public/demo
+            cp -r .demo-cache/. public/demo/
+            printf '{"schema":1,"demo":true}\n' > public/demo/ready.json
+            printf '### Interactive demo\n\nReal egui demo included. All data is synthetic.\n' >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo '::warning::Interactive demo unavailable; publishing the static landing and catalog with its labeled illustration.'
+            printf '### Interactive demo unavailable\n\nThe static landing and catalog are still valid. Check the two plugin source pins and the optional WASM build.\n' >> "$GITHUB_STEP_SUMMARY"
+          fi
+      - name: Save demo
+        if: steps.demo-build.outcome == 'success' && steps.demo-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        continue-on-error: true
+        with:
+          path: Buddy/.demo-cache
+          key: buddy-pages-demo-v3-${{ steps.demo-key.outputs.key }}
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: Buddy/public
+  deploy:
+    name: Deploy
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    runs-on: ubuntu-24.04
+    needs: build
+    steps:
+      - name: Deploy validated public catalog
+        id: deployment
+        uses: actions/deploy-pages@v4
