@@ -1,6 +1,8 @@
 name: Publish website
 
 on:
+  push:
+    branches: [main]
   workflow_dispatch:
   schedule:
     - cron: '17,47 * * * *'
@@ -48,7 +50,7 @@ jobs:
           import json, os, pathlib
           pathlib.Path('public/site-config.json').write_text(json.dumps({
               'repository': os.environ['REPOSITORY'],
-              'catalog': os.environ['BASE_URL'].rstrip('/') + '/index.json',
+              'catalog': 'https://' + os.environ['OWNER'].lower() + '.github.io/index.json',
           }), encoding='utf-8')
           PY
       # These immutable demo source pins can be updated via repository Variables,
