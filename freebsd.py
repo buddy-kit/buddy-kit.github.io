@@ -27,7 +27,7 @@ def select(releases):
 def publish(archive, dest, version, latest):
     package = "All/buddy-server-%d.%d.%d.r%d.pkg" % version
     wanted = {package} | (CATALOG if latest else set())
-    with tarfile.open(archive, "r:gz") as tgz:
+    with tarfile.open(fileobj=archive, mode="r:gz") as tgz:
         for member in tgz:
             if member.name not in wanted:
                 continue
