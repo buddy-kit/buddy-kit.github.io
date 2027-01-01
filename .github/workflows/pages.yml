@@ -23,6 +23,9 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
+          persist-credentials: false
+      - uses: actions/checkout@v4
+        with:
           repository: buddy-kit/buddy
           ref: main
           path: Buddy
@@ -53,6 +56,12 @@ jobs:
               'catalog': 'https://' + os.environ['OWNER'].lower() + '.github.io/index.json',
           }), encoding='utf-8')
           PY
+      - name: Stage signed FreeBSD previews
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          python -m unittest test_freebsd
+          python freebsd.py
       # These immutable demo source pins can be updated via repository Variables,
       # independently of the catalog. Missing/unavailable game repos or a failed
       # demo build must not prevent the landing and catalog from being deployed.
