@@ -56,7 +56,7 @@ jobs:
               'catalog': 'https://' + os.environ['OWNER'].lower() + '.github.io/index.json',
           }), encoding='utf-8')
           PY
-      - name: Stage signed FreeBSD previews
+      - name: Stage signed FreeBSD releases and latest candidate
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
@@ -159,6 +159,8 @@ jobs:
         with:
           path: Buddy/.demo-cache
           key: buddy-pages-demo-v3-${{ steps.demo-key.outputs.key }}
+      - name: Check total Pages size
+        run: python freebsd.py --check-size Buddy/public
       - uses: actions/upload-pages-artifact@v3
         with:
           path: Buddy/public
