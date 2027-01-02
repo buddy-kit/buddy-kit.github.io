@@ -1,0 +1,23 @@
+name: Check FreeBSD publisher
+on:
+  pull_request:
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - run: python -m unittest test_freebsd
+      - name: Stage public packages without deploying
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p Buddy/public/freebsd
+          python freebsd.py
+          python freebsd.py --check-size Buddy/public
